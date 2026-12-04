@@ -12,7 +12,6 @@ import com.geoakses.app.util.Constants
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
@@ -29,8 +28,8 @@ class TransitRepository @Inject constructor(
 
     fun getRoutes(): Flow<Result<List<Route>>> = flow {
         val cached = routeDao.getAllRoutes().first()
-        if (cached.isEmpty()) {
-            routeDao.insertRoutes(Constants.SOURCED_ROUTES)
+        if (cached.size < Constants.SOURCED_ROUTES.size) {
+            routeDao.replaceRoutes(Constants.SOURCED_ROUTES)
             emit(Result.success(Constants.SOURCED_ROUTES))
         } else {
             emit(Result.success(cached))
@@ -51,8 +50,14 @@ class TransitRepository @Inject constructor(
     suspend fun getRouteById(id: String): Route? {
         val cached = routeDao.getRouteById(id)
             ?: Constants.SOURCED_ROUTES.find { it.id == id }
-        val cachedStops = cached?.let { stopDao.getStopsByCorridor(it.code).first() }.orEmpty()
-        // Cached route data must remain usable when the API is unreachable (for example on a phone).
+        val allStops = stopDao.getAllStops().first().ifEmpty { Constants.SOURCED_STOPS }
+        val cachedStops = cached?.let { route ->
+            allStops.filter { stop ->
+                stop.corridorsServed.contains(route.code, ignoreCase = true) ||
+                    stop.name.contains(route.origin, ignoreCase = true) ||
+                    stop.name.contains(route.destination, ignoreCase = true)
+            }
+        }.orEmpty()
         if (cached != null) return cached.copy(stops = cachedStops)
         return try {
             val remote = apiService.getRouteById(id)
@@ -67,7 +72,12 @@ class TransitRepository @Inject constructor(
 
     fun getStops(): Flow<Result<List<Stop>>> = flow {
         val cached = stopDao.getAllStops().first()
-        emit(Result.success(cached))
+        if (cached.size < Constants.SOURCED_STOPS.size) {
+            stopDao.replaceStops(Constants.SOURCED_STOPS)
+            emit(Result.success(Constants.SOURCED_STOPS))
+        } else {
+            emit(Result.success(cached))
+        }
         try {
             val remote = apiService.getStops()
             if (remote.isNotEmpty()) {
@@ -81,12 +91,25 @@ class TransitRepository @Inject constructor(
 
     fun getAllStopsLocal(): Flow<List<Stop>> = stopDao.getAllStops()
 
-    suspend fun getStopById(id: String): Stop? = stopDao.getStopById(id)
+    suspend fun getStopById(id: String): Stop? {
+        return stopDao.getStopById(id) ?: Constants.SOURCED_STOPS.find { it.id == id }
+    }
 
     fun getStopsByRoute(routeId: String): Flow<List<Stop>> = flow {
         val route = routeDao.getRouteById(routeId)
             ?: Constants.SOURCED_ROUTES.find { it.id == routeId }
-        emitAll(stopDao.getStopsByCorridor(route?.code ?: routeId))
+        val stops = stopDao.getAllStops().first().ifEmpty { Constants.SOURCED_STOPS }
+        if (route == null) {
+            emit(emptyList())
+        } else {
+            emit(
+                stops.filter { stop ->
+                    stop.corridorsServed.contains(route.code, ignoreCase = true) ||
+                        stop.name.contains(route.origin, ignoreCase = true) ||
+                        stop.name.contains(route.destination, ignoreCase = true)
+                }
+            )
+        }
     }
 
     fun getNearbyStops(

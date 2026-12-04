@@ -1,27 +1,28 @@
 package com.geoakses.app.ui.navigation
 
+import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.navArgument
-import androidx.compose.ui.platform.LocalContext
-import com.geoakses.app.ui.screen.home.HomeScreen
+import com.geoakses.app.data.model.FavoriteKind
+import com.geoakses.app.ui.screen.fare.FareScreen
+import com.geoakses.app.ui.screen.favorite.FavoritesScreen
 import com.geoakses.app.ui.screen.guide.GuideScreen
+import com.geoakses.app.ui.screen.home.HomeScreen
 import com.geoakses.app.ui.screen.map.MapScreen
 import com.geoakses.app.ui.screen.onboarding.OnboardingScreen
 import com.geoakses.app.ui.screen.profile.ProfileScreen
 import com.geoakses.app.ui.screen.route.RouteDetailScreen
 import com.geoakses.app.ui.screen.route.RouteListScreen
-import com.geoakses.app.ui.screen.fare.FareScreen
-import com.geoakses.app.ui.screen.favorite.FavoritesScreen
+import com.geoakses.app.ui.screen.search.SearchScreen
 import com.geoakses.app.ui.screen.splash.SplashScreen
 import com.geoakses.app.ui.screen.stop.StopDetailScreen
 import com.geoakses.app.ui.screen.stop.StopListScreen
-import com.geoakses.app.ui.screen.search.SearchScreen
-import com.geoakses.app.data.model.FavoriteKind
 
 @Composable
 fun NavGraph(
@@ -39,8 +40,10 @@ fun NavGraph(
         composable(Screen.Splash.route) {
             SplashScreen(
                 onNavigateToNext = {
-                    val next = if (context.getSharedPreferences("geoakses_preferences", 0)
-                            .getBoolean("onboarding_complete", false)) Screen.Home.route else Screen.Onboarding.route
+                    val isOnboardingDone = context
+                        .getSharedPreferences("geoakses_preferences", Context.MODE_PRIVATE)
+                        .getBoolean("onboarding_complete", false)
+                    val next = if (isOnboardingDone) Screen.Home.route else Screen.Onboarding.route
                     navController.navigate(next) {
                         popUpTo(Screen.Splash.route) { inclusive = true }
                     }
@@ -51,8 +54,10 @@ fun NavGraph(
         composable(Screen.Onboarding.route) {
             OnboardingScreen(
                 onFinish = {
-                    context.getSharedPreferences("geoakses_preferences", 0)
-                        .edit().putBoolean("onboarding_complete", true).apply()
+                    context.getSharedPreferences("geoakses_preferences", Context.MODE_PRIVATE)
+                        .edit()
+                        .putBoolean("onboarding_complete", true)
+                        .apply()
                     navController.navigate(Screen.Home.route) {
                         popUpTo(Screen.Onboarding.route) { inclusive = true }
                     }
@@ -69,9 +74,10 @@ fun NavGraph(
                     navController.navigate(Screen.StopDetail.createRoute(stopId))
                 },
                 onViewAllRoutes = { navController.navigate(Screen.Routes.route) },
-                onViewAllStops  = { navController.navigate(Screen.Stops.route) },
+                onViewAllStops = { navController.navigate(Screen.Stops.route) },
                 onOpenMap = { navController.navigate(Screen.Map.route) },
                 onOpenFares = { navController.navigate(Screen.Fares.route) },
+                onOpenFavorites = { navController.navigate(Screen.Favorites.route) },
                 onOpenProfile = { navController.navigate(Screen.Profile.route) },
                 onOpenSearch = { navController.navigate(Screen.Search.route) }
             )
@@ -80,7 +86,9 @@ fun NavGraph(
         composable(Screen.Fares.route) {
             FareScreen(
                 onBack = { navController.popBackStack() },
-                onRouteClick = { routeId -> navController.navigate(Screen.RouteDetail.createRoute(routeId)) }
+                onRouteClick = { routeId ->
+                    navController.navigate(Screen.RouteDetail.createRoute(routeId))
+                }
             )
         }
 
@@ -89,7 +97,12 @@ fun NavGraph(
         }
 
         composable(Screen.Map.route) {
-            MapScreen(onStopClick = { stopId -> navController.navigate(Screen.StopDetail.createRoute(stopId)) })
+            MapScreen(
+                onStopClick = { stopId ->
+                    navController.navigate(Screen.StopDetail.createRoute(stopId))
+                },
+                onBack = { navController.popBackStack() }
+            )
         }
 
         composable(Screen.Favorites.route) {
@@ -107,8 +120,12 @@ fun NavGraph(
         composable(Screen.Search.route) {
             SearchScreen(
                 onBack = { navController.popBackStack() },
-                onRouteClick = { routeId -> navController.navigate(Screen.RouteDetail.createRoute(routeId)) },
-                onStopClick = { stopId -> navController.navigate(Screen.StopDetail.createRoute(stopId)) }
+                onRouteClick = { routeId ->
+                    navController.navigate(Screen.RouteDetail.createRoute(routeId))
+                },
+                onStopClick = { stopId ->
+                    navController.navigate(Screen.StopDetail.createRoute(stopId))
+                }
             )
         }
 
