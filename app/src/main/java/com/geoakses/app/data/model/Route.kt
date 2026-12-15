@@ -1,8 +1,9 @@
 package com.geoakses.app.data.model
 
+import android.graphics.Color
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Ignore
-import androidx.room.ColumnInfo
 import androidx.room.PrimaryKey
 import com.google.gson.annotations.SerializedName
 
@@ -84,4 +85,12 @@ data class Route(
         id, code, name, origin, destination, operator, fare, operatingHours,
         headwayMinutes, colorHex, stopsCount, isActive, description, emptyList(), dataStatus, source, verifiedAt
     )
+
+    fun getParsedColor(): Int {
+        return try {
+            Color.parseColor(if (colorHex.startsWith("#")) colorHex else "#$colorHex")
+        } catch (e: Exception) {
+            Color.parseColor("#1976D2")
+        }
+    }
 }

@@ -8,18 +8,23 @@ import com.geoakses.app.data.model.PublicFacility
 import com.geoakses.app.data.model.Route
 import com.geoakses.app.data.model.Stop
 import com.geoakses.app.data.repository.FacilityRepository
+import com.geoakses.app.data.repository.RouteGeometryRepository
 import com.geoakses.app.data.repository.TransitRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.osmdroid.util.GeoPoint
 import javax.inject.Inject
 
 data class HomeUiState(
     val isLoading: Boolean = true,
     val routes: List<Route> = emptyList(),
+    val routePolylines: Map<String, List<GeoPoint>> = emptyMap(),
+    val selectedRouteId: String? = null,
     val stops: List<Stop> = emptyList(),
     val nearbyStops: List<Stop> = emptyList(),
     val liveBuses: List<Bus> = emptyList(),
@@ -35,11 +40,14 @@ data class HomeUiState(
 @HiltViewModel
 class HomeViewModel @Inject constructor(
     private val repository: TransitRepository,
-    private val facilityRepository: FacilityRepository
+    private val facilityRepository: FacilityRepository,
+    private val routeGeometryRepository: RouteGeometryRepository
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(HomeUiState())
     val uiState: StateFlow<HomeUiState> = _uiState
+
+    private var geometryJob: Job? = null
 
     init {
         loadData()
@@ -51,7 +59,18 @@ class HomeViewModel @Inject constructor(
                 .catch { e -> _uiState.update { it.copy(error = e.message, isLoading = false) } }
                 .collect { result ->
                     result.onSuccess { routes ->
-                        _uiState.update { it.copy(routes = routes, isLoading = false) }
+                        // Langsung isi titik awal agar garis tampil seketika saat aplikasi dibuka
+                        val initialPolylines = routes.associate { route ->
+                            route.id to routeGeometryRepository.getInitialWaypoints(route)
+                        }
+                        _uiState.update { state ->
+                            state.copy(
+                                routes = routes,
+                                routePolylines = state.routePolylines + initialPolylines,
+                                isLoading = false
+                            )
+                        }
+                        loadRoadSnappedPolylines(routes)
                     }
                 }
         }
@@ -90,6 +109,43 @@ class HomeViewModel @Inject constructor(
                 }
         }
     }
+
+    private fun loadRoadSnappedPolylines(routes: List<Route>) {
+        geometryJob?.cancel()
+        geometryJob = viewModelScope.launch {
+            routes.forEach { route ->
+                launch {
+                    val snapped = routeGeometryRepository.getSnappedPolyline(route)
+                    if (snapped.size >= 2) {
+                        _uiState.update { state ->
+                            state.copy(routePolylines = state.routePolylines + (route.id to snapped))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun selectRoute(routeId: String?) {
+        _uiState.update { it.copy(selectedRouteId = routeId) }
+        if (routeId != null) {
+            val route = _uiState.value.routes.firstOrNull { it.id == routeId } ?: return
+            viewModelScope.launch {
+                val snapped = routeGeometryRepository.getSnappedPolyline(route)
+                if (snapped.size >= 2) {
+                    _uiState.update { state ->
+                        state.copy(routePolylines = state.routePolylines + (route.id to snapped))
+                    }
+                }
+            }
+        }
+    }
+
+    fun clearRouteSelection() {
+        _uiState.update { it.copy(selectedRouteId = null) }
+    }
+
+    fun getRouteColor(route: Route): Int = routeGeometryRepository.getRouteStrokeColor(route)
 
     fun selectFacilityCategory(category: String) {
         _uiState.update { it.copy(selectedFacilityCategory = category) }

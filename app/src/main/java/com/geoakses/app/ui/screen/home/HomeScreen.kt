@@ -3,6 +3,8 @@ package com.geoakses.app.ui.screen.home
 import android.Manifest
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -46,10 +48,12 @@ import com.google.accompanist.permissions.rememberMultiplePermissionsState
 import com.google.android.gms.location.LocationServices
 import kotlinx.coroutines.launch
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
+import org.osmdroid.util.BoundingBox
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.CopyrightOverlay
 import org.osmdroid.views.overlay.Marker
+import org.osmdroid.views.overlay.Polyline
 import java.text.NumberFormat
 import java.util.Locale
 
@@ -127,10 +131,12 @@ fun HomeScreen(
                 .addOnSuccessListener { location ->
                     if (location != null) {
                         viewModel.onLocationUpdated(location.latitude, location.longitude)
-                        mapReference.value?.controller?.animateTo(
-                            GeoPoint(location.latitude, location.longitude)
-                        )
-                        mapReference.value?.controller?.setZoom(15.0)
+                        if (uiState.selectedRouteId == null) {
+                            mapReference.value?.controller?.animateTo(
+                                GeoPoint(location.latitude, location.longitude)
+                            )
+                            mapReference.value?.controller?.setZoom(14.5)
+                        }
                     } else {
                         viewModel.onLocationUnavailable()
                     }
@@ -143,6 +149,30 @@ fun HomeScreen(
 
     LaunchedEffect(hasLocationPermission) {
         if (hasLocationPermission) requestDeviceLocation()
+    }
+
+    // Otomatis arahkan & zoom kamera peta ke rute yang sedang diklik/difokuskan
+    LaunchedEffect(uiState.selectedRouteId, uiState.routePolylines) {
+        val routeId = uiState.selectedRouteId ?: return@LaunchedEffect
+        val points = uiState.routePolylines[routeId] ?: return@LaunchedEffect
+        val mapView = mapReference.value ?: return@LaunchedEffect
+        if (points.size >= 2) {
+            val rawBox = BoundingBox.fromGeoPoints(points)
+            val latSpan = maxOf(rawBox.latitudeSpan, 0.012)
+            val lonSpan = maxOf(rawBox.longitudeSpan, 0.012)
+            // Geser batas selatan ke bawah karena bottom sheet menutupi 54% layar bawah
+            val adjustedBox = BoundingBox(
+                rawBox.latNorth + latSpan * 0.18,
+                rawBox.lonEast + lonSpan * 0.15,
+                rawBox.latSouth - latSpan * 1.25,
+                rawBox.lonWest - lonSpan * 0.15
+            )
+            mapView.post {
+                runCatching {
+                    mapView.zoomToBoundingBox(adjustedBox, true, 60)
+                }
+            }
+        }
     }
 
     DisposableEffect(lifecycleOwner) {
@@ -186,19 +216,34 @@ fun HomeScreen(
         }
     }
 
-    val visibleStops = remember(uiState.nearbyStops, selectedModa) {
-        when (selectedModa) {
-            ModaTransportasi.KERETA_API -> uiState.nearbyStops.filter {
-                it.id.startsWith("STN-") || it.corridorsServed.contains("KAI", ignoreCase = true)
+    val focusedRoute = remember(uiState.routes, uiState.selectedRouteId) {
+        uiState.routes.firstOrNull { it.id == uiState.selectedRouteId }
+    }
+
+    val visibleStops = remember(uiState.stops, uiState.nearbyStops, selectedModa, focusedRoute) {
+        if (focusedRoute != null) {
+            uiState.stops.filter { stop ->
+                stop.isActive && (
+                    stop.corridorsServed.contains(focusedRoute.code, ignoreCase = true) ||
+                        stop.name.contains(focusedRoute.origin, ignoreCase = true) ||
+                        stop.name.contains(focusedRoute.destination, ignoreCase = true)
+                    )
             }
-            ModaTransportasi.BUS -> uiState.nearbyStops.filter {
-                it.corridorsServed.contains("TMB", ignoreCase = true) ||
-                    it.corridorsServed.contains("MJT", ignoreCase = true)
+        } else {
+            val baseStops = uiState.nearbyStops.ifEmpty { uiState.stops }
+            when (selectedModa) {
+                ModaTransportasi.KERETA_API -> baseStops.filter {
+                    it.id.startsWith("STN-") || it.corridorsServed.contains("KAI", ignoreCase = true)
+                }
+                ModaTransportasi.BUS -> baseStops.filter {
+                    it.corridorsServed.contains("TMB", ignoreCase = true) ||
+                        it.corridorsServed.contains("MJT", ignoreCase = true)
+                }
+                ModaTransportasi.ANGKOT -> baseStops.filter {
+                    it.corridorsServed.contains("Angkot", ignoreCase = true)
+                }
+                ModaTransportasi.SEMUA -> baseStops
             }
-            ModaTransportasi.ANGKOT -> uiState.nearbyStops.filter {
-                it.corridorsServed.contains("Angkot", ignoreCase = true)
-            }
-            ModaTransportasi.SEMUA -> uiState.nearbyStops
         }
     }
 
@@ -206,21 +251,25 @@ fun HomeScreen(
         DrawerMenuItem("home", "Peta Utama", Icons.Outlined.DirectionsCar, activeDrawerItem == "home") {
             activeDrawerItem = "home"
             selectedModa = ModaTransportasi.SEMUA
+            viewModel.clearRouteSelection()
             scope.launch { drawerState.close() }
         },
         DrawerMenuItem("bus", "Bus Kota (TMB & MJT)", Icons.Outlined.DirectionsBus, activeDrawerItem == "bus") {
             activeDrawerItem = "bus"
             selectedModa = ModaTransportasi.BUS
+            viewModel.clearRouteSelection()
             scope.launch { drawerState.close() }
         },
         DrawerMenuItem("angkot", "Angkot Bandung", Icons.Outlined.AirportShuttle, activeDrawerItem == "angkot") {
             activeDrawerItem = "angkot"
             selectedModa = ModaTransportasi.ANGKOT
+            viewModel.clearRouteSelection()
             scope.launch { drawerState.close() }
         },
         DrawerMenuItem("train", "Kereta Api Antarkota", Icons.Outlined.Public, activeDrawerItem == "train") {
             activeDrawerItem = "train"
             selectedModa = ModaTransportasi.KERETA_API
+            viewModel.clearRouteSelection()
             scope.launch { drawerState.close() }
         },
         DrawerMenuItem("stops", "Halte & Stasiun", Icons.Outlined.Place, activeDrawerItem == "stops") {
@@ -433,7 +482,7 @@ fun HomeScreen(
                     MapView(ctx).apply {
                         setTileSource(TileSourceFactory.MAPNIK)
                         setMultiTouchControls(true)
-                        controller.setZoom(Constants.DEFAULT_MAP_ZOOM)
+                        controller.setZoom(12.8)
                         controller.setCenter(
                             GeoPoint(Constants.BANDUNG_LATITUDE, Constants.BANDUNG_LONGITUDE)
                         )
@@ -451,6 +500,82 @@ fun HomeScreen(
                 },
                 update = { mapView ->
                     mapView.overlays.clear()
+
+                    // 1. GAMBAR GARIS RUTE (MENGIKUTI KELOKAN JALAN BANDUNG)
+                    val routesToDraw = if (focusedRoute != null) {
+                        listOf(focusedRoute)
+                    } else {
+                        recommendedRoutes
+                    }
+
+                    routesToDraw.forEach { route ->
+                        val geoPoints = uiState.routePolylines[route.id].orEmpty()
+                        if (geoPoints.size >= 2) {
+                            val isFocused = focusedRoute?.id == route.id
+                            val routeColor = viewModel.getRouteColor(route)
+
+                            // Layer 1: Garis tepi gelap agar setiap jalur terpisah tegas saat bertumpuk
+                            val casingLine = Polyline(mapView).apply {
+                                setPoints(geoPoints)
+                                outlinePaint.color = android.graphics.Color.argb(
+                                    if (isFocused) 245 else 190,
+                                    15, 23, 42
+                                )
+                                outlinePaint.strokeWidth = if (isFocused) 16f else 9.5f
+                                outlinePaint.strokeCap = Paint.Cap.ROUND
+                                outlinePaint.strokeJoin = Paint.Join.ROUND
+                                outlinePaint.isAntiAlias = true
+                            }
+
+                            // Layer 2: Garis utama berwarna sesuai rute/koridor
+                            val mainLine = Polyline(mapView).apply {
+                                setPoints(geoPoints)
+                                title = "${route.code} · ${route.name}"
+                                snippet = "${route.origin} → ${route.destination}"
+                                outlinePaint.color = routeColor
+                                outlinePaint.strokeWidth = if (isFocused) 10.5f else 5.5f
+                                outlinePaint.strokeCap = Paint.Cap.ROUND
+                                outlinePaint.strokeJoin = Paint.Join.ROUND
+                                outlinePaint.isAntiAlias = true
+                                outlinePaint.alpha = if (isFocused) 255 else 215
+
+                                setOnClickListener { _, _, _ ->
+                                    selectedStop = null
+                                    if (isFocused) {
+                                        viewModel.clearRouteSelection()
+                                    } else {
+                                        viewModel.selectRoute(route.id)
+                                    }
+                                    true
+                                }
+                            }
+
+                            mapView.overlays.add(casingLine)
+                            mapView.overlays.add(mainLine)
+
+                            // Jika rute sedang difokuskan, tampilkan titik Awal & Akhir rute
+                            if (isFocused) {
+                                mapView.overlays.add(
+                                    Marker(mapView).apply {
+                                        position = geoPoints.first()
+                                        title = "Awal: ${route.origin}"
+                                        snippet = route.code
+                                        setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+                                    }
+                                )
+                                mapView.overlays.add(
+                                    Marker(mapView).apply {
+                                        position = geoPoints.last()
+                                        title = "Tujuan: ${route.destination}"
+                                        snippet = route.code
+                                        setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    // 2. MARKER HALTE / STASIUN
                     visibleStops.forEach { stop ->
                         val marker = Marker(mapView).apply {
                             position = GeoPoint(stop.latitude, stop.longitude)
@@ -465,6 +590,7 @@ fun HomeScreen(
                         mapView.overlays.add(marker)
                     }
 
+                    // 3. MARKER LOKASI PENGGUNA
                     val userLat = uiState.latitude
                     val userLon = uiState.longitude
                     if (userLat != null && userLon != null) {
@@ -664,7 +790,7 @@ fun HomeScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             ModaTransportasi.entries.forEach { mode ->
-                                val isSelected = selectedModa == mode
+                                val isSelected = selectedModa == mode && focusedRoute == null
                                 val cardBg = if (isSelected) InDriveSelectedMode else Color.Transparent
                                 Column(
                                     modifier = Modifier
@@ -674,6 +800,13 @@ fun HomeScreen(
                                         .clickable {
                                             selectedModa = mode
                                             selectedStop = null
+                                            viewModel.clearRouteSelection()
+                                            if (mode == ModaTransportasi.SEMUA) {
+                                                mapReference.value?.controller?.animateTo(
+                                                    GeoPoint(Constants.BANDUNG_LATITUDE, Constants.BANDUNG_LONGITUDE)
+                                                )
+                                                mapReference.value?.controller?.setZoom(12.8)
+                                            }
                                             activeDrawerItem = when (mode) {
                                                 ModaTransportasi.BUS -> "bus"
                                                 ModaTransportasi.ANGKOT -> "angkot"
@@ -711,7 +844,72 @@ fun HomeScreen(
                             }
                         }
 
-                        Spacer(Modifier.height(10.dp))
+                        // Banner indikator ketika sedang fokus pada 1 rute
+                        focusedRoute?.let { activeRoute ->
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                color = InDriveSelectedMode.copy(alpha = 0.75f),
+                                border = BorderStroke(1.dp, InDriveLime.copy(alpha = 0.6f))
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(12.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(viewModel.getRouteColor(activeRoute)))
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Fokus Jalur: ${activeRoute.code}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = InDriveLime,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = activeRoute.name,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = InDriveTextPrimary,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = { onRouteClick(activeRoute.id) },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                    ) {
+                                        Text(
+                                            text = "Detail",
+                                            color = InDriveLime,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { viewModel.clearRouteSelection() },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Close,
+                                            contentDescription = "Tampilkan Semua Garis",
+                                            tint = InDriveTextPrimary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(6.dp))
 
                         OutlinedTextField(
                             value = destinationQuery,
@@ -814,9 +1012,20 @@ fun HomeScreen(
                                 }
                             } else {
                                 items(recommendedRoutes, key = Route::id) { route ->
+                                    val isFocused = uiState.selectedRouteId == route.id
                                     InDriveRouteRow(
                                         route = route,
-                                        onClick = { onRouteClick(route.id) }
+                                        isFocused = isFocused,
+                                        routeColor = Color(viewModel.getRouteColor(route)),
+                                        onClick = {
+                                            selectedStop = null
+                                            if (isFocused) {
+                                                viewModel.clearRouteSelection()
+                                            } else {
+                                                viewModel.selectRoute(route.id)
+                                            }
+                                        },
+                                        onDetailClick = { onRouteClick(route.id) }
                                     )
                                 }
                             }
@@ -831,7 +1040,10 @@ fun HomeScreen(
 @Composable
 private fun InDriveRouteRow(
     route: Route,
-    onClick: () -> Unit
+    isFocused: Boolean,
+    routeColor: Color,
+    onClick: () -> Unit,
+    onDetailClick: () -> Unit
 ) {
     val moda = detectRouteModa(route)
     val leadingIcon = when (moda) {
@@ -847,37 +1059,50 @@ private fun InDriveRouteRow(
         else -> "Cek operator" to route.operator
     }
 
+    val rowBackground = if (isFocused) InDriveDarkCard else Color.Transparent
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(rowBackground)
             .clickable(onClick = onClick)
-            .padding(vertical = 11.dp),
+            .padding(horizontal = if (isFocused) 10.dp else 0.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             modifier = Modifier
                 .size(38.dp)
                 .clip(CircleShape)
-                .background(InDriveDarkCard),
+                .background(if (isFocused) routeColor.copy(alpha = 0.22f) else InDriveDarkCard),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = leadingIcon,
                 contentDescription = null,
-                tint = InDriveTextSecondary,
+                tint = if (isFocused) routeColor else InDriveTextSecondary,
                 modifier = Modifier.size(20.dp)
             )
         }
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = route.name,
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = InDriveTextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(routeColor)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = route.name,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (isFocused) InDriveLime else InDriveTextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             Spacer(Modifier.height(2.dp))
             Text(
                 text = "${route.code} · ${route.origin} → ${route.destination}",
@@ -887,7 +1112,7 @@ private fun InDriveRouteRow(
                 overflow = TextOverflow.Ellipsis
             )
         }
-        Spacer(Modifier.width(10.dp))
+        Spacer(Modifier.width(8.dp))
         Column(horizontalAlignment = Alignment.End) {
             Text(
                 text = fareTitle,
@@ -899,6 +1124,17 @@ private fun InDriveRouteRow(
                 text = fareSubtitle,
                 style = MaterialTheme.typography.labelSmall,
                 color = InDriveTextSecondary
+            )
+        }
+        IconButton(
+            onClick = onDetailClick,
+            modifier = Modifier.size(32.dp)
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = "Detail Rute",
+                tint = InDriveTextSecondary,
+                modifier = Modifier.size(20.dp)
             )
         }
     }

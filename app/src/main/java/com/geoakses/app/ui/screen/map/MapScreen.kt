@@ -1,8 +1,11 @@
 package com.geoakses.app.ui.screen.map
 
 import android.Manifest
+import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
+import android.graphics.DashPathEffect
+import android.graphics.Paint
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -10,7 +13,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.Place
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -23,6 +28,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.geoakses.app.data.model.Route
 import com.geoakses.app.data.model.Stop
 import com.geoakses.app.ui.viewmodel.MapViewModel
 import com.geoakses.app.util.Constants
@@ -31,10 +37,12 @@ import com.google.accompanist.permissions.isGranted
 import com.google.accompanist.permissions.rememberMultiplePermissionsState
 import com.google.android.gms.location.LocationServices
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
+import org.osmdroid.util.BoundingBox
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.CopyrightOverlay
 import org.osmdroid.views.overlay.Marker
+import org.osmdroid.views.overlay.Polyline
 
 private object MapModa {
     const val ALL = "SEMUA"
@@ -88,9 +96,31 @@ fun MapScreen(
     LaunchedEffect(uiState.userLatitude, uiState.userLongitude) {
         val latitude = uiState.userLatitude
         val longitude = uiState.userLongitude
-        if (latitude != null && longitude != null) {
-            mapReference.value?.controller?.setZoom(15.5)
+        if (latitude != null && longitude != null && uiState.selectedRouteId == null) {
+            mapReference.value?.controller?.setZoom(15.0)
             mapReference.value?.controller?.setCenter(GeoPoint(latitude, longitude))
+        }
+    }
+
+    LaunchedEffect(uiState.selectedRouteId, uiState.routePolylines) {
+        val routeId = uiState.selectedRouteId ?: return@LaunchedEffect
+        val points = uiState.routePolylines[routeId] ?: return@LaunchedEffect
+        val mapView = mapReference.value ?: return@LaunchedEffect
+        if (points.size >= 2) {
+            val rawBox = BoundingBox.fromGeoPoints(points)
+            val latSpan = maxOf(rawBox.latitudeSpan, 0.012)
+            val lonSpan = maxOf(rawBox.longitudeSpan, 0.012)
+            val paddedBox = BoundingBox(
+                rawBox.latNorth + latSpan * 0.35,
+                rawBox.lonEast + lonSpan * 0.15,
+                rawBox.latSouth - latSpan * 0.25,
+                rawBox.lonWest - lonSpan * 0.15
+            )
+            mapView.post {
+                runCatching {
+                    mapView.zoomToBoundingBox(paddedBox, true, 80)
+                }
+            }
         }
     }
 
@@ -130,6 +160,72 @@ fun MapScreen(
                 mapView.overlays.clear()
                 val selectedRoute = uiState.routes.firstOrNull { it.id == uiState.selectedRouteId }
 
+                // 1. GAMBAR GARIS RUTE (MENGIKUTI KELOKAN JALAN BANDUNG)
+                val routesToDraw = if (selectedRoute != null) {
+                    listOf(selectedRoute)
+                } else {
+                    uiState.routes.filter { route ->
+                        selectedMode == MapModa.ALL || detectMapRouteModa(route) == selectedMode
+                    }
+                }
+
+                routesToDraw.forEach { route ->
+                    val geoPoints = uiState.routePolylines[route.id].orEmpty()
+                    if (geoPoints.size >= 2) {
+                        val isHighlighted = selectedRoute?.id == route.id
+
+                        val casing = Polyline(mapView).apply {
+                            setPoints(geoPoints)
+                            outlinePaint.color = Color.argb(if (isHighlighted) 245 else 185, 15, 23, 42)
+                            outlinePaint.strokeWidth = if (isHighlighted) 16f else 9.5f
+                            outlinePaint.strokeCap = Paint.Cap.ROUND
+                            outlinePaint.strokeJoin = Paint.Join.ROUND
+                            outlinePaint.isAntiAlias = true
+                        }
+
+                        val polyline = Polyline(mapView).apply {
+                            setPoints(geoPoints)
+                            title = "${route.code} - ${route.name}"
+                            snippet = "${route.origin} → ${route.destination}"
+                            outlinePaint.color = viewModel.getRouteColor(route)
+                            outlinePaint.strokeWidth = if (isHighlighted) 10.5f else 5.5f
+                            outlinePaint.strokeCap = Paint.Cap.ROUND
+                            outlinePaint.strokeJoin = Paint.Join.ROUND
+                            outlinePaint.isAntiAlias = true
+                            outlinePaint.alpha = if (selectedRoute == null || isHighlighted) 245 else 100
+
+                            setOnClickListener { _, _, _ ->
+                                viewModel.selectStop(null)
+                                viewModel.selectRoute(if (isHighlighted) null else route.id)
+                                true
+                            }
+                        }
+
+                        mapView.overlays.add(casing)
+                        mapView.overlays.add(polyline)
+
+                        if (isHighlighted) {
+                            mapView.overlays.add(
+                                Marker(mapView).apply {
+                                    position = geoPoints.first()
+                                    title = "Awal: ${route.origin}"
+                                    snippet = route.code
+                                    setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+                                }
+                            )
+                            mapView.overlays.add(
+                                Marker(mapView).apply {
+                                    position = geoPoints.last()
+                                    title = "Tujuan: ${route.destination}"
+                                    snippet = route.code
+                                    setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+                                }
+                            )
+                        }
+                    }
+                }
+
+                // 2. GAMBAR MARKER HALTE / STASIUN
                 uiState.stops.filter { stop ->
                     val modeMatches = when (selectedMode) {
                         MapModa.KERETA_API -> stop.id.startsWith("STN-") || stop.corridorsServed.contains("KAI", ignoreCase = true)
@@ -156,15 +252,37 @@ fun MapScreen(
                     mapView.overlays.add(marker)
                 }
 
+                // 3. MARKER LOKASI PENGGUNA & GARIS JALAN KAKI KE HALTE TERDEKAT
                 val latitude = uiState.userLatitude
                 val longitude = uiState.userLongitude
                 if (latitude != null && longitude != null) {
-                    mapView.overlays.add(Marker(mapView).apply {
-                        position = GeoPoint(latitude, longitude)
-                        title = "Lokasi Anda"
-                        setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
-                    })
+                    val userGeoPoint = GeoPoint(latitude, longitude)
+
+                    val nearestStop = uiState.stops
+                        .filter { it.isActive && it.latitude in -90.0..90.0 && it.longitude in -180.0..180.0 }
+                        .minByOrNull { userGeoPoint.distanceToAsDouble(GeoPoint(it.latitude, it.longitude)) }
+
+                    if (nearestStop != null) {
+                        val walkLine = Polyline(mapView).apply {
+                            setPoints(listOf(userGeoPoint, GeoPoint(nearestStop.latitude, nearestStop.longitude)))
+                            outlinePaint.color = Color.parseColor("#4285F4")
+                            outlinePaint.strokeWidth = 8f
+                            outlinePaint.strokeCap = Paint.Cap.ROUND
+                            outlinePaint.isAntiAlias = true
+                            outlinePaint.pathEffect = DashPathEffect(floatArrayOf(15f, 20f), 0f)
+                        }
+                        mapView.overlays.add(walkLine)
+                    }
+
+                    mapView.overlays.add(
+                        Marker(mapView).apply {
+                            position = userGeoPoint
+                            title = "Lokasi Anda"
+                            setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+                        }
+                    )
                 }
+
                 mapView.overlays.add(CopyrightOverlay(mapView.context))
                 mapView.invalidate()
             },
@@ -209,10 +327,17 @@ fun MapScreen(
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(modes) { (modeId, label) ->
                             FilterChip(
-                                selected = selectedMode == modeId,
+                                selected = selectedMode == modeId && uiState.selectedRouteId == null,
                                 onClick = {
                                     selectedMode = modeId
                                     viewModel.selectStop(null)
+                                    viewModel.selectRoute(null)
+                                    if (modeId == MapModa.ALL) {
+                                        mapReference.value?.controller?.animateTo(
+                                            GeoPoint(Constants.BANDUNG_LATITUDE, Constants.BANDUNG_LONGITUDE)
+                                        )
+                                        mapReference.value?.controller?.setZoom(Constants.DEFAULT_MAP_ZOOM)
+                                    }
                                 },
                                 label = { Text(label) }
                             )
@@ -225,7 +350,9 @@ fun MapScreen(
         locationError?.let { message ->
             Text(
                 message,
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp, start = 20.dp, end = 20.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 96.dp, start = 20.dp, end = 20.dp),
                 color = MaterialTheme.colorScheme.onSurface,
                 style = MaterialTheme.typography.bodySmall
             )
@@ -235,7 +362,11 @@ fun MapScreen(
             onClick = {
                 if (hasLocationPermission) loadDeviceLocation() else locationPermission.launchMultiplePermissionRequest()
             },
-            modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(16.dp).size(52.dp)
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(16.dp)
+                .size(52.dp)
         ) {
             Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surface, shadowElevation = 4.dp) {
                 Box(Modifier.size(52.dp), contentAlignment = Alignment.Center) {
@@ -249,9 +380,24 @@ fun MapScreen(
                 stop = stop,
                 onDismiss = { viewModel.selectStop(null) },
                 onDetails = { onStopClick(stop.id) },
-                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(start = 16.dp, end = 16.dp, bottom = 80.dp)
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(start = 16.dp, end = 16.dp, bottom = 80.dp)
             )
         }
+    }
+}
+
+private fun detectMapRouteModa(route: Route): String {
+    return when {
+        route.id.startsWith("KAI", ignoreCase = true) ||
+            route.code.contains("KA ", ignoreCase = true) ||
+            route.operator.contains("KAI", ignoreCase = true) -> MapModa.KERETA_API
+        route.id.startsWith("ANG", ignoreCase = true) ||
+            route.code.contains("Angkot", ignoreCase = true) ||
+            route.operator.contains("Angkot", ignoreCase = true) -> MapModa.ANGKOT
+        else -> MapModa.BUS
     }
 }
 
